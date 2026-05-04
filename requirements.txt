@@ -1,0 +1,4 @@
+# No pip packages are required.
+# Runtime requirements:
+# - Python 3.10+ (uses modern type hint syntax such as str | None)
+# - Yandex Cloud CLI (`yc`) installed and authenticated/configured
