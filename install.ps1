@@ -38,20 +38,10 @@ Write-Host "Устанавливаю зависимости ..."
 if (-not (Get-Command yc -ErrorAction SilentlyContinue)) {
     Write-Host ""
     Write-Host "ВНИМАНИЕ: yc CLI не найден в PATH."
-    Write-Host "Сначала установите Yandex Cloud CLI, затем добавьте аккаунт."
+    Write-Host "Сначала установите Yandex Cloud CLI, затем настройте токен в .env."
 }
 
 Write-Host ""
 Write-Host "Установка завершена."
-Write-Host "Команда для добавления аккаунта:"
-Write-Host "  .\\.venv\\Scripts\\python.exe .\\yandex_cloud_ip_picker.py --add-account"
 Write-Host "Команда для запуска:"
 Write-Host "  .\\.venv\\Scripts\\python.exe .\\yandex_cloud_ip_picker.py"
-Write-Host ""
-
-$answer = Read-Host 'Добавить аккаунт сейчас? [Y/n]'
-$normalizedAnswer = $answer.Trim().ToLower()
-$yesAnswers = @('y', 'yes')
-if ([string]::IsNullOrWhiteSpace($answer) -or $yesAnswers.Contains($normalizedAnswer)) {
-    & $venvPython .\yandex_cloud_ip_picker.py --add-account
-}

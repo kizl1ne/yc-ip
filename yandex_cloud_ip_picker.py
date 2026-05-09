@@ -21,7 +21,6 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import getpass
 import ipaddress
 import json
 import os
@@ -74,16 +73,6 @@ class CreatedState:
     pending_attempt: int | None = None
     attempts_completed: int = 0
     deleted_address_ids: list[str] = field(default_factory=list)
-
-
-@dataclass
-class AccountRecord:
-    id: int
-    name: str
-    yc_token: str
-    billing_account_id: str | None
-    organization_id: str | None
-    profile: str | None
 
 
 class CliError(RuntimeError):
@@ -363,7 +352,6 @@ def connect_progress_db(path: Path) -> sqlite3.Connection:
         """
     )
     ensure_progress_schema(conn)
-    ensure_accounts_schema(conn)
     conn.commit()
     return conn
 
@@ -377,27 +365,6 @@ def ensure_progress_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE runs ADD COLUMN cloud_delete_requested_at INTEGER")
     if "cloud_delete_error" not in columns:
         conn.execute("ALTER TABLE runs ADD COLUMN cloud_delete_error TEXT")
-    if "account_db_id" not in columns:
-        conn.execute("ALTER TABLE runs ADD COLUMN account_db_id INTEGER")
-    if "account_name" not in columns:
-        conn.execute("ALTER TABLE runs ADD COLUMN account_name TEXT")
-
-
-def ensure_accounts_schema(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS accounts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE,
-            yc_token TEXT NOT NULL,
-            billing_account_id TEXT,
-            organization_id TEXT,
-            profile TEXT,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        )
-        """
-    )
 
 
 def reset_running_progress(conn: sqlite3.Connection) -> None:
@@ -429,174 +396,6 @@ def load_active_progress(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM runs WHERE status = 'running' ORDER BY id DESC LIMIT 1"
     ).fetchone()
-
-
-def row_to_account(row: sqlite3.Row) -> AccountRecord:
-    return AccountRecord(
-        id=int(row["id"]),
-        name=str(row["name"]),
-        yc_token=str(row["yc_token"]),
-        billing_account_id=row["billing_account_id"],
-        organization_id=row["organization_id"],
-        profile=row["profile"],
-    )
-
-
-def load_accounts(conn: sqlite3.Connection) -> list[AccountRecord]:
-    rows = conn.execute("SELECT * FROM accounts ORDER BY id").fetchall()
-    return [row_to_account(row) for row in rows]
-
-
-def get_account_by_id(conn: sqlite3.Connection, account_id: int) -> AccountRecord | None:
-    row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
-    if row is None:
-        return None
-    return row_to_account(row)
-
-
-def get_account_by_selector(conn: sqlite3.Connection, selector: str) -> AccountRecord | None:
-    if selector.isdigit():
-        account = get_account_by_id(conn, int(selector))
-        if account is not None:
-            return account
-
-    row = conn.execute(
-        "SELECT * FROM accounts WHERE lower(name) = lower(?)",
-        (selector,),
-    ).fetchone()
-    if row is None:
-        return None
-    return row_to_account(row)
-
-
-def prompt_text(prompt: str, *, required: bool = True, secret: bool = False) -> str:
-    while True:
-        value = input(prompt) if not secret else getpass.getpass(prompt)
-        value = value.strip()
-        if value or not required:
-            return value
-        print("Поле не может быть пустым.")
-
-
-def print_accounts(accounts: list[AccountRecord]) -> None:
-    if not accounts:
-        print("Сохраненных аккаунтов нет.")
-        return
-
-    print("Сохраненные аккаунты:")
-    for account in accounts:
-        print(f"{account.id}. {account.name}")
-
-
-def create_account(
-    conn: sqlite3.Connection,
-    *,
-    name: str,
-    yc_token: str,
-    billing_account_id: str | None,
-    organization_id: str | None,
-    profile: str | None,
-) -> int:
-    ts = now_ts()
-    cur = conn.execute(
-        """
-        INSERT INTO accounts (
-            name, yc_token, billing_account_id, organization_id, profile, created_at, updated_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            name,
-            yc_token,
-            billing_account_id or None,
-            organization_id or None,
-            profile or None,
-            ts,
-            ts,
-        ),
-    )
-    conn.commit()
-    return int(cur.lastrowid)
-
-
-def prompt_and_create_account(conn: sqlite3.Connection) -> AccountRecord:
-    print("Добавление аккаунта Yandex Cloud")
-    while True:
-        name = prompt_text("Название аккаунта: ")
-        exists = conn.execute("SELECT 1 FROM accounts WHERE lower(name) = lower(?)", (name,)).fetchone()
-        if exists is None:
-            break
-        print("Аккаунт с таким названием уже существует. Выберите другое название.")
-
-    yc_token = prompt_text("YC token: ", secret=True)
-    billing_account_id = prompt_text("Billing account ID: ", required=False)
-    organization_id = prompt_text("Organization ID: ", required=False)
-    profile = prompt_text("Профиль yc CLI (можно оставить пустым): ", required=False)
-    account_id = create_account(
-        conn,
-        name=name,
-        yc_token=yc_token,
-        billing_account_id=billing_account_id,
-        organization_id=organization_id,
-        profile=profile,
-    )
-    print(f"Аккаунт `{name}` добавлен.")
-    account = get_account_by_id(conn, account_id)
-    assert account is not None
-    return account
-
-
-def choose_account_interactively(accounts: list[AccountRecord]) -> AccountRecord:
-    print_accounts(accounts)
-    while True:
-        raw = prompt_text("Выберите аккаунт по номеру: ")
-        if not raw.isdigit():
-            print("Введите номер аккаунта из списка.")
-            continue
-        selected_id = int(raw)
-        for account in accounts:
-            if account.id == selected_id:
-                return account
-        print("Аккаунт с таким номером не найден.")
-
-
-def resolve_runtime_account(
-    conn: sqlite3.Connection,
-    args: argparse.Namespace,
-    active_progress: sqlite3.Row | None,
-) -> AccountRecord:
-    if active_progress is not None and active_progress["account_db_id"]:
-        account = get_account_by_id(conn, int(active_progress["account_db_id"]))
-        if account is None:
-            die("Для незавершенного запуска не найден сохраненный аккаунт. Добавьте его заново через --add-account.")
-        return account
-
-    accounts = load_accounts(conn)
-    if not accounts:
-        return prompt_and_create_account(conn)
-
-    if args.account:
-        account = get_account_by_selector(conn, args.account)
-        if account is None:
-            die(f"Аккаунт `{args.account}` не найден. Посмотрите список через --list-accounts.")
-        return account
-
-    if len(accounts) == 1:
-        return accounts[0]
-
-    return choose_account_interactively(accounts)
-
-
-def apply_account_to_args(args: argparse.Namespace, account: AccountRecord) -> None:
-    args.selected_account_id = account.id
-    args.selected_account_name = account.name
-    args.yc_token = account.yc_token
-    if not args.billing_account_id and account.billing_account_id:
-        args.billing_account_id = account.billing_account_id
-    if not args.organization_id and account.organization_id:
-        args.organization_id = account.organization_id
-    if not args.profile and account.profile:
-        args.profile = account.profile
 
 
 def state_from_progress_row(row: sqlite3.Row) -> CreatedState:
@@ -648,10 +447,9 @@ def create_progress_run(conn: sqlite3.Connection, args: argparse.Namespace, stat
         """
         INSERT INTO runs (
             status, mode, created_at, updated_at, max_attempts, zone, cidrs_json,
-            cloud_id, cloud_name, folder_id, folder_name, deleted_address_ids_json,
-            account_db_id, account_name
+            cloud_id, cloud_name, folder_id, folder_name, deleted_address_ids_json
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             "running",
@@ -666,8 +464,6 @@ def create_progress_run(conn: sqlite3.Connection, args: argparse.Namespace, stat
             state.folder_id,
             state.folder_name,
             json.dumps(state.deleted_address_ids, ensure_ascii=False),
-            getattr(args, "selected_account_id", None),
-            getattr(args, "selected_account_name", None),
         ),
     )
     conn.commit()
@@ -987,7 +783,7 @@ def auto_select_billing_account(args: argparse.Namespace) -> bool:
 
     if len(accounts) > 1:
         print_billing_candidates(accounts)
-        die("Укажите нужный платежный аккаунт через --billing-account-id или сохраните его в выбранном аккаунте.")
+        die("Укажите нужный платежный аккаунт в .env как YC_BILLING_ACCOUNT_ID=... или запустите с --billing-account-id ...")
 
     return False
 
@@ -1035,7 +831,7 @@ def auto_select_organization(args: argparse.Namespace) -> bool:
 
     if len(organizations) > 1:
         print_organization_candidates(organizations)
-        die("Укажите нужную организацию через --organization-id или сохраните ее в выбранном аккаунте.")
+        die("Укажите нужную организацию в .env как YC_ORGANIZATION_ID=... или запустите с --organization-id ...")
 
     return False
 
@@ -1048,9 +844,9 @@ def auto_select_target(args: argparse.Namespace) -> None:
     if args.create_cloud:
         args.yc_bin = resolve_yc(args.yc_bin)
         if not auto_select_billing_account(args):
-            die("Для создания облака нужен платежный аккаунт. Добавьте его в аккаунт через --add-account или передайте --billing-account-id.")
+            die("Для создания облака нужен платежный аккаунт. Добавьте в .env строку YC_BILLING_ACCOUNT_ID=...")
         if not auto_select_organization(args):
-            die("Для создания облака нужна организация. Добавьте ее в аккаунт через --add-account или передайте --organization-id.")
+            die("Для создания облака нужна организация. Добавьте в .env строку YC_ORGANIZATION_ID=...")
         vprint("Режим выбран: будет создано новое облако и папка.")
         return
 
@@ -1058,7 +854,7 @@ def auto_select_target(args: argparse.Namespace) -> None:
 
     if auto_select_billing_account(args):
         if not auto_select_organization(args):
-            die("Для создания облака нужна организация. Добавьте ее в аккаунт через --add-account или передайте --organization-id.")
+            die("Для создания облака нужна организация. Добавьте в .env строку YC_ORGANIZATION_ID=...")
         args.create_cloud = True
         folder_name = args.folder_name or DEFAULT_FOLDER_NAME
         vprint(f"Папка не задана, поэтому будет создано новое облако и папка `{folder_name}` внутри него.")
@@ -1071,8 +867,8 @@ def auto_select_target(args: argparse.Namespace) -> None:
         return
 
     die(
-        "Не удалось автоматически определить папку или данные для создания облака. "
-        "Передайте --folder-id либо сохраните billing/organization в аккаунте."
+        "Не удалось автоматически определить папку или данные для создания облака. Добавьте в .env строку "
+        "YC_FOLDER_ID=... либо YC_BILLING_ACCOUNT_ID=... и YC_ORGANIZATION_ID=..."
     )
 
 
@@ -1325,10 +1121,10 @@ def state_to_console_dict(state: CreatedState) -> dict[str, Any]:
 
 def print_dry_run(args: argparse.Namespace) -> None:
     print("Пробный запуск: ресурсы не будут созданы или удалены.")
-    print(f"Аккаунт: {getattr(args, 'selected_account_name', '<не выбран>')}")
     print(f"Разрешенные CIDR: {', '.join(args.cidr)}")
     print(f"Максимум попыток: {args.max_attempts}")
     print(f"Зона: {args.zone}")
+    print(f"Файл окружения: {args.env_file}")
     print(f"SQLite прогресс: {args.db_file}")
     print(f"Пауза после неудачного цикла: {args.retry_delay} сек.")
     print(f"YC token: {'загружен' if args.yc_token else 'не задан; будет использован профиль/конфиг yc'}")
@@ -1377,10 +1173,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     parser.add_argument("--yc-bin", default="yc", help="Путь или имя исполняемого файла yc CLI.")
     parser.add_argument("--profile", help="Профиль yc CLI.")
+    parser.add_argument("--env-file", default=str(DEFAULT_ENV_FILE), help="Путь к .env с YC_TOKEN. По умолчанию: .env рядом со скриптом.")
     parser.add_argument("--db-file", default=str(DEFAULT_DB_FILE), help="Путь к SQLite-файлу прогресса.")
-    parser.add_argument("--account", help="Название или номер сохраненного аккаунта.")
-    parser.add_argument("--add-account", action="store_true", help="Добавить новый аккаунт в локальную базу.")
-    parser.add_argument("--list-accounts", action="store_true", help="Показать сохраненные аккаунты и выйти.")
     parser.add_argument("--reset-progress", action="store_true", help="Сбросить незавершенный прогресс и начать новый запуск.")
     parser.add_argument("--retry-delay", type=int, default=DEFAULT_RETRY_DELAY_SECONDS, help="Пауза в секундах перед созданием следующего облака после неудачного цикла. По умолчанию: 0.")
     parser.add_argument("--quota-retry-delay", type=int, default=DEFAULT_QUOTA_RETRY_DELAY_SECONDS, help=f"Пауза в секундах, если Yandex Cloud временно не дает создать ресурс из-за квоты или лимита скорости. По умолчанию: {DEFAULT_QUOTA_RETRY_DELAY_SECONDS}.")
@@ -1473,25 +1267,10 @@ def main(argv: list[str]) -> int:
     global VERBOSE
     args = parse_args(argv)
     VERBOSE = bool(args.verbose)
-    db_path = Path(args.db_file)
-    conn = connect_progress_db(db_path)
-    vprint(f"SQLite прогресс: {db_path}")
-
-    if args.add_account:
-        prompt_and_create_account(conn)
-        return 0
-
-    if args.list_accounts:
-        print_accounts(load_accounts(conn))
-        return 0
-
-    if args.reset_progress:
-        reset_running_progress(conn)
-
-    active_progress = load_active_progress(conn)
-    account = resolve_runtime_account(conn, args, active_progress)
-    apply_account_to_args(args, account)
-    args.yc_bin = resolve_yc(args.yc_bin)
+    if args.env_file:
+        load_env_file(Path(args.env_file))
+    args.yc_token = get_yc_token_from_env()
+    apply_env_defaults(args)
 
     if args.dry_run:
         auto_select_target(args)
@@ -1499,6 +1278,15 @@ def main(argv: list[str]) -> int:
         print_dry_run(args)
         return 0
 
+    args.yc_bin = resolve_yc(args.yc_bin)
+    db_path = Path(args.db_file)
+    conn = connect_progress_db(db_path)
+    vprint(f"SQLite прогресс: {db_path}")
+
+    if args.reset_progress:
+        reset_running_progress(conn)
+
+    active_progress = load_active_progress(conn)
     state: CreatedState
     run_id: int
 
@@ -1672,7 +1460,6 @@ def run_forever(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    single_run_flags = {"--dry-run", "--add-account", "--list-accounts"}
-    if any(flag in sys.argv[1:] for flag in single_run_flags):
+    if "--dry-run" in sys.argv[1:]:
         raise SystemExit(main(sys.argv[1:]))
     raise SystemExit(run_forever(sys.argv[1:]))
